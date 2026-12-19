@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/Prism99-collab/Wimap/releases/latest">Download for Windows</a> ·
+  <a href="#updating-wimap">Update an existing copy</a> ·
   <a href="#what-it-finds">What it finds</a> ·
   <a href="#privacy">Privacy</a> ·
   <a href="#building-from-source">Building from source</a>
@@ -21,13 +22,23 @@ The screenshots use a made-up machine called STUDIO.
 
 ## Download
 
+Get Wimap from the [Microsoft Store](https://apps.microsoft.com/detail/9PJP3PQ8LMVG) for Store-managed updates. The installer and portable editions are also available on GitHub.
+
 Get `WimapSetup-<version>.exe` from the [latest release](https://github.com/Prism99-collab/Wimap/releases/latest) and run it. It installs for your account only, so it doesn't ask for admin rights, and it adds Wimap to the Start menu and to Settings › Apps. If the PC is missing the Microsoft WebView2 runtime (only some older Windows 10 machines are), setup downloads it for you.
 
 Prefer not to install anything? `Wimap.exe` from the same release runs on its own.
 
-Windows SmartScreen may say "Windows protected your PC" the first time, because the release isn't code-signed yet. Click **More info**, then **Run anyway**.
+GitHub builds are unsigned and can trigger a Windows SmartScreen warning. The Microsoft Store distributes a signed package.
 
 Wimap needs 64-bit Windows 10 (version 2004 or later) or Windows 11.
+
+## Updating Wimap
+
+- **Microsoft Store** delivers new versions after certification. Check Downloads or Library in the Store to update manually.
+- **GitHub installer** users can run the newest setup over the existing installation with the same installation scope. Keep your saved map and settings. No uninstall is needed.
+- **Portable** users should close Wimap and replace Wimap.exe with the latest portable file.
+
+GitHub builds through 1.0.3 need a manual upgrade. Starting with 1.0.4, choose **Update alerts** on the home screen or use **Help › Updates** to check GitHub or enable release notices at launch. Checks are off by default. Wimap never runs a downloaded installer for you.
 
 ## What it finds
 
@@ -62,13 +73,13 @@ The details panel can sit on the right, on the left or along the bottom, and you
 
 **File › Export HTML** saves the map as one file that opens offline in any browser. It includes the reinstall list above. Every app, extension, MCP server and dev tool is there with a link to get it again, and your ticks are remembered in that browser. The outline on the left shows how far along each section is and jumps straight to it, and the filter plus All, To do and Done narrow a long list down to what's left. Before saving you can leave out bookmarks, hide your user folder from paths, and drop the app icons to make the file smaller.
 
-If you tick the winget option, Wimap also saves a winget file next to the map. On the new PC, `winget import -i <file>` reinstalls most of your apps in one go.
+For a local scan, the optional winget file lists supported apps on the current PC independently of your branch selections. It is unavailable when viewing an imported map. On the new PC, `winget import -i <file>` reinstalls supported apps.
 
 You can also export the map as a PNG, JPEG or SVG image, or save the raw map data and open it again later with **File › Open a map file**.
 
 ## Privacy
 
-Everything stays on your PC. Wimap reads names, sizes and versions. It never opens passwords, cookies, browsing history or auth files, and it never sends anything anywhere.
+Scans stay on your PC. Wimap reads names, sizes and versions. It never opens passwords, cookies, browsing history or auth files. Optional GitHub release checks send no scan data.
 
 AI tool configs often hold API keys, so Wimap is careful with them. For an MCP server it keeps the server's name and the program that launches it (`npx`, `uvx`, or the host name of a remote server). Environment variables, headers and anything in the arguments that looks like a key are skipped. Bookmark links lose query values such as `token=` or `sig=` and any `user:password@` part, so a shared map doesn't carry them.
 
@@ -86,7 +97,7 @@ node --test (Get-ChildItem tests/ui/*.test.js).FullName
 dotnet publish src/Wimap -c Release -o dist
 ```
 
-That gives you a self-contained `dist\Wimap.exe`. `installer\build.ps1` runs the tests, publishes, and then builds `dist\WimapSetup-<version>.exe`. The version number lives in `src/Wimap/Wimap.csproj`. Pushing a tag such as `v1.0.1` makes GitHub Actions build both files and attach them to a release.
+That gives you a self-contained `dist\Wimap.exe`. `installer\build.ps1` runs the tests, publishes, and then builds `dist\WimapSetup-<version>.exe`. The version number lives in `src/Wimap/Wimap.csproj`. To release a new version, update the version in the project file, add notes under `docs/releases/vX.Y.Z.md` and push the matching `vX.Y.Z` tag. GitHub Actions runs the test suite and publishes the GitHub installer and portable executable. Confirm that both downloads are present in the latest stable release so in-app checks can identify it.
 
 `installer\build-msix.ps1` builds the Microsoft Store package (it needs the Windows SDK). [installer/msix/STORE-LISTING.md](installer/msix/STORE-LISTING.md) has the Partner Center values it takes and everything to paste into the submission.
 

@@ -22,6 +22,10 @@
   $('x-sub').textContent = [data.os, `mapped ${fmtWhen(data.at)}`, `${fmtNum(total)} points`].filter(Boolean).join(' · ');
 
   const viewer = new window.WimapViewer($('x-map'), { handleKeys: true, onPrefs: p => store.set('wimap:viewer', p) }, store.get('wimap:viewer', {}));
+  const compact = matchMedia('(max-width: 720px)');
+  const dock = () => viewer.setPrefs({ panel: compact.matches ? 'bottom' : 'right' });
+  compact.addEventListener('change', dock);
+  dock();
   viewer.load(data);
 
   /* ---------- tabs ---------- */

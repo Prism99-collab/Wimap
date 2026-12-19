@@ -27,6 +27,8 @@
   <nav class="menubar" id="menubar" aria-label="Main menu"></nav>
   <span class="where mono" id="where"></span>
   <div class="bar-actions">
+    <button class="btn ghost" id="alertSetup" type="button" title="Choose whether Wimap checks GitHub for updates" hidden>Update alerts</button>
+    <button class="btn" id="updateBadge" type="button" hidden>Update available</button>
     <button class="icon-btn quiet" id="openPrefs" type="button" aria-label="Settings" title="Settings (Ctrl+,)">
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.2 2h-.4a2 2 0 0 0-2 2v.2a2 2 0 0 1-1 1.7l-.4.3a2 2 0 0 1-2 0l-.2-.1a2 2 0 0 0-2.7.7l-.2.4a2 2 0 0 0 .7 2.7l.2.1a2 2 0 0 1 1 1.7v.6a2 2 0 0 1-1 1.7l-.2.1a2 2 0 0 0-.7 2.7l.2.4a2 2 0 0 0 2.7.7l.2-.1a2 2 0 0 1 2 0l.4.3a2 2 0 0 1 1 1.7v.2a2 2 0 0 0 2 2h.4a2 2 0 0 0 2-2v-.2a2 2 0 0 1 1-1.7l.4-.3a2 2 0 0 1 2 0l.2.1a2 2 0 0 0 2.7-.7l.2-.4a2 2 0 0 0-.7-2.7l-.2-.1a2 2 0 0 1-1-1.7v-.6a2 2 0 0 1 1-1.7l.2-.1a2 2 0 0 0 .7-2.7l-.2-.4a2 2 0 0 0-2.7-.7l-.2.1a2 2 0 0 1-2 0l-.4-.3a2 2 0 0 1-1-1.7V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
     </button>
@@ -40,10 +42,10 @@
   <section class="screen home" id="home">
     <div class="home-copy">
       <h1>Everything on this PC, drawn as one map</h1>
-      <p class="lede">Wimap reads your apps and their folders, AI tools, browsers, files and drives. Search the map here, then keep it as one HTML file for your next PC.</p>
+      <p class="lede">Search your apps, files and tools in one place. Save the map as an HTML file for your next PC.</p>
 
       <fieldset class="what">
-        <legend>What to map</legend>
+        <legend>What to map <span id="branchHelp" role="status"></span></legend>
         <div class="rows" id="scanRows"></div>
       </fieldset>
 
@@ -57,31 +59,33 @@
       </div>
 
       <div class="cta">
-        <button class="btn primary lg" id="startScan" type="button">Map this PC</button>
+        <button class="btn primary lg" id="startScan" type="button" aria-keyshortcuts="Control+Enter" title="Map this PC (Ctrl+Enter)">Map this PC</button>
         <button class="btn lg" id="openLast" type="button" hidden>Open last map</button>
         <button class="btn ghost lg" id="openFileBtn" type="button">Open a map file</button>
       </div>
-      <p class="trust">Nothing leaves this PC. Wimap reads names, sizes and versions. It never opens passwords, cookies, browsing history or API keys.</p>
+      <p class="trust"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3.5 5v6c0 5 3.7 8.7 8.5 11 4.8-2.3 8.5-6 8.5-11V5L12 2Z"/><path d="m8.5 12 2.3 2.3 4.9-5"/></svg>Your scan stays on this PC.</p>
     </div>
     <div class="home-visual">
       <canvas id="previewCanvas" aria-hidden="true"></canvas>
-      <p class="visual-note mono" id="visualNote"></p>
+      <p class="visual-note mono" id="visualNote">Preparing your map…</p>
     </div>
   </section>
 
   <section class="screen mapscreen" id="mapScreen" hidden>
     <div id="viewer"></div>
-    <aside class="scanpanel" id="scanPanel" hidden aria-live="polite">
+    <aside class="scanpanel" id="scanPanel" hidden aria-labelledby="spTitle">
       <div class="sp-head">
         <h2 id="spTitle">Mapping</h2>
         <span class="mono num" id="spTime">0.0 s</span>
       </div>
+      <progress id="scanProgress" max="7" value="0" aria-label="Branches checked"></progress>
+      <span class="sr-only" role="status" id="scanStatus"></span>
       <ol class="stages" id="stages"></ol>
       <div class="ticker">
         <div class="mono num" id="spFiles">Starting</div>
         <div class="mono path" id="spPath"></div>
       </div>
-      <button class="btn ghost sm" id="stopScan" type="button">Stop</button>
+      <button class="btn ghost sm" id="stopScan" type="button" aria-keyshortcuts="Escape" title="Stop scan (Esc)">Stop</button>
     </aside>
   </section>
 </main>
@@ -96,7 +100,7 @@
     <h2 id="wcTitle">Welcome to Wimap</h2>
     <p class="wc-lede" id="wcLede">See everything on this PC as one map, then keep it for the day you move to a new one.</p>
     <ol class="wc-steps">
-      <li><span class="wc-n mono">1</span><div><b>Map</b><p>A scan reads your apps, AI tools, browsers, files and drives in a few seconds. Nothing leaves this PC.</p></div></li>
+      <li><span class="wc-n mono">1</span><div><b>Map</b><p>A scan reads your apps, AI tools, browsers, files and drives in a few seconds. Your scan stays on this PC.</p></div></li>
       <li><span class="wc-n mono">2</span><div><b>Explore</b><p>Search anything, open and fold branches, turn the map. Click a point to see where it lives.</p></div></li>
       <li><span class="wc-n mono">3</span><div><b>Keep</b><p>Export one HTML file with a reinstall list, and tick things off on your next PC.</p></div></li>
     </ol>
@@ -135,7 +139,7 @@
     <fieldset class="group">
       <legend>Extras</legend>
       <label class="check"><input type="checkbox" id="exIcons" checked><span>App icons</span><small class="mono num" id="exIconSize"></small></label>
-      <label class="check"><input type="checkbox" id="exWinget"><span>winget restore file</span><small>Saved next to the map. On the new PC, run <span class="mono">winget import</span> with it to reinstall most apps</small></label>
+      <label class="check"><input type="checkbox" id="exWinget"><span>winget restore file</span><small id="exWingetHint"></small></label>
     </fieldset>
 
     <div class="dlg-foot" id="exFoot">
@@ -270,6 +274,27 @@
   </form>
 </dialog>
 
+<dialog class="dlg narrow" id="updatesDlg" aria-labelledby="updateTitle">
+  <form method="dialog">
+    <div class="dlg-head">
+      <h2 id="updateTitle">Wimap updates</h2>
+      <button class="icon-btn sm" type="button" data-close aria-label="Close"><svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <div class="mono" id="installedVersion"></div>
+    <p class="dlg-lede" id="releaseStatus" role="status"></p>
+    <label class="check" id="releaseOptIn">
+      <input type="checkbox" id="autoCheck">
+      <span>Notify me about new releases</span>
+      <small>Check GitHub at launch, at most once a day. GitHub sees your IP address. Your scan and files stay here.</small>
+    </label>
+    <p class="hint" id="upgradeHint"></p>
+    <div class="dlg-foot end">
+      <button class="btn ghost" type="button" id="checkRelease">Check now</button>
+      <button class="btn primary" type="button" id="openRelease">Open GitHub Releases</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- About -->
 <dialog class="dlg narrow" id="aboutDlg" aria-labelledby="abTitle">
   <form method="dialog">
@@ -280,7 +305,7 @@
     <div class="about">
       <p><b>Wimap</b> <span class="mono" id="abVersion"></span></p>
       <p>Maps what is on a Windows PC and keeps it as one HTML file you can open anywhere.</p>
-      <p class="hint">Everything stays on this PC. Wimap reads names, sizes and versions, never passwords, cookies, browsing history or API keys.</p>
+      <p class="hint">Your scan stays on this PC. Wimap reads names, sizes and versions, never passwords, cookies, browsing history or API keys.</p>
     </div>
   </form>
 </dialog>
@@ -303,6 +328,7 @@
 <script src="viewer.js"></script>
 <script src="menus.js"></script>
 <script src="export.js"></script>
+<script src="updates.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

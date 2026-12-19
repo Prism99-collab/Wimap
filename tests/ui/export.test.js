@@ -23,6 +23,19 @@ test('user name and timings never ship', () => {
   assert.equal(out.timings, undefined);
 });
 
+test('hiding the user folder also masks its label under Drives and normalizes separators', () => {
+  const d = data();
+  d.root.c.push({ ck: 'drives', n: 'Drives', c: [
+    { k: 'folder', n: 'Al', p: 'C:/Users/Al' },
+    { k: 'file', n: 'hello', p: 'C:/Users/AL/hello' },
+  ] });
+  const out = shape(d, opts({ branches: ['drives'], hideUser: true }));
+  assert.equal(out.root.c[0].c[0].n, '%USERPROFILE%');
+  assert.equal(out.root.c[0].c[1].p, '%USERPROFILE%/hello');
+  assert.equal(out.home, undefined);
+  assert.equal(d.root.c[2].c[0].n, 'Al');
+});
+
 test('hiding the user folder respects folder boundaries', () => {
   const apps = shape(data(), opts({ hideUser: true })).root.c[0].c;
   assert.equal(apps[0].p, String.raw`%USERPROFILE%\Tool`);

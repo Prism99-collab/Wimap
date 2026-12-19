@@ -32,7 +32,7 @@ $stage = "$root\dist\msix"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 
 # A normal folder publish (not single-file): the package is compressed anyway and the app starts faster.
-dotnet publish "$root\src\Wimap" -c Release -o $stage -p:PublishSingleFile=false -p:IncludeNativeLibrariesForSelfExtract=false
+dotnet publish "$root\src\Wimap" -c Release -o $stage -p:StoreBuild=true -p:PublishSingleFile=false -p:IncludeNativeLibrariesForSelfExtract=false
 if ($LASTEXITCODE) { throw 'publish failed' }
 
 Copy-Item "$PSScriptRoot\msix\Assets" "$stage\Assets" -Recurse

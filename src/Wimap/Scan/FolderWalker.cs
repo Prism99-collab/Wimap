@@ -50,14 +50,56 @@ public sealed class FolderWalker
         return node;
     }
 
+    // Only the best entries and running totals survive enumeration, even in huge folders.
+    private static readonly IComparer<Node> LargestFirst = Comparer<Node>.Create((a, b) =>
+        (b.Size ?? 0).CompareTo(a.Size ?? 0));
+    private static readonly IComparer<Node> Alphabetical = Comparer<Node>.Create((a, b) =>
+        StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name));
+
+    private sealed class TopEntries(int limit, IComparer<Node> order)
+    {
+        private readonly List<Node> _items = new();
+        private int _rest;
+        private long _bytes;
+
+        public void Add(Node entry)
+        {
+            // Insert after equal entries to keep the original file order on size ties.
+            int lo = 0, hi = _items.Count;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) / 2;
+                if (order.Compare(_items[mid], entry) <= 0) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo < limit)
+            {
+                _items.Insert(lo, entry);
+                if (_items.Count <= limit) return;
+                entry = _items[limit];
+                _items.RemoveAt(limit);
+            }
+            _rest++;
+            _bytes += entry.Size ?? 0;
+        }
+
+        public void AppendTo(Node node, string? summary)
+        {
+            node.AddRange(_items);
+            if (summary != null && _rest > 0)
+                node.Add(new Node($"{_rest} more {summary}", "more") { Size = _bytes });
+        }
+    }
+
     private Node WalkDir(DirectoryInfo dir, int level, int depth, ref long seen)
     {
         var node = new Node(dir.Name.Length > 0 ? dir.Name : dir.FullName, "folder") { Path = dir.FullName };
         long size = 0;
-        var folders = new List<Node>();
-        var files = new List<(string name, string path, long len)>();
         bool materialize = level < depth;
         if (!materialize && Shallow) return node;
+        var folders = materialize ? new TopEntries(MaxFolders, Shallow ? Alphabetical : LargestFirst) : null;
+        var files = materialize && (ExeOnly ? level <= 1 : MaxFiles > 0)
+            ? new TopEntries(ExeOnly ? 12 : MaxFiles, LargestFirst) : null;
 
         try
         {
@@ -71,7 +113,8 @@ public sealed class FolderWalker
                     try { len = f.Length; } catch { }
                     size += len;
                     _progress.Files(1, len);
-                    if (materialize && (MaxFiles > 0 || ExeOnly)) files.Add((f.Name, f.FullName, len));
+                    if (files != null && (!ExeOnly || f.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
+                        files.Add(new Node(f.Name, ExeOnly ? "exe" : "file") { Path = f.FullName, Size = len });
                 }
                 else if (e is DirectoryInfo d)
                 {
@@ -81,7 +124,7 @@ public sealed class FolderWalker
                     var child = WalkDir(d, level + 1, depth, ref seen);
                     size += child.Size ?? 0;
                     if (child.Approx == true) node.Approx = true;
-                    if (materialize) folders.Add(child);
+                    folders?.Add(child);
                 }
             }
         }
@@ -90,32 +133,8 @@ public sealed class FolderWalker
 
         node.Size = Shallow ? null : size;
         if (level % 2 == 0) _progress.Path(dir.FullName);
-        if (!materialize) return node;
-
-        if (Shallow) folders.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
-        else folders.Sort((a, b) => (b.Size ?? 0).CompareTo(a.Size ?? 0));
-        foreach (var f in folders.Take(MaxFolders)) node.Add(f);
-        if (folders.Count > MaxFolders)
-        {
-            var rest = folders.Skip(MaxFolders).ToList();
-            node.Add(new Node($"{rest.Count} more folders", "more") { Size = rest.Sum(r => r.Size ?? 0) });
-        }
-
-        IEnumerable<(string name, string path, long len)> shown = files;
-        int cap = MaxFiles;
-        if (ExeOnly)
-        {
-            shown = level <= 1 ? files.Where(f => f.name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) : Enumerable.Empty<(string, string, long)>();
-            cap = 12;
-        }
-        var list = shown.OrderByDescending(f => f.len).ToList();
-        foreach (var f in list.Take(cap))
-            node.Add(new Node(f.name, ExeOnly ? "exe" : "file") { Path = f.path, Size = f.len });
-        if (!ExeOnly && list.Count > cap)
-        {
-            var rest = list.Skip(cap).ToList();
-            node.Add(new Node($"{rest.Count} more files", "more") { Size = rest.Sum(r => r.len) });
-        }
+        folders?.AppendTo(node, "folders");
+        files?.AppendTo(node, ExeOnly ? null : "files");
         return node;
     }
 }

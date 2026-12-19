@@ -117,7 +117,11 @@
               </label>
               <div class="results" id="v-results" role="listbox" aria-label="Search results" hidden></div>
             </div>
-            <div class="legend" role="group" aria-label="Show or hide branches"></div>
+            <button class="branch-toggle btn" type="button" aria-expanded="false" aria-controls="v-legend">
+              <svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path d="M3 6h18M6 12h12m-9 6h6"/></svg>
+              Branches
+            </button>
+            <div class="legend" id="v-legend" role="group" aria-label="Show or hide branches"></div>
           </div>
           <div class="v-tools" role="toolbar" aria-label="Map navigation">
             <button type="button" class="tool" data-t="in" aria-label="Zoom in" title="Zoom in">${svg('plus')}</button>
@@ -129,6 +133,10 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" class="ring"/><g class="needle"><path d="M12 4.5 14.2 12h-4.4z" class="n"/><path d="M12 19.5 9.8 12h4.4z" class="s"/></g></svg>
             </button>
             <button type="button" class="tool" data-t="rotr" aria-label="Rotate right" title="Rotate right">${svg('rotR')}</button>
+          </div>
+          <div class="v-empty" hidden>
+            <span role="status">All branches are hidden</span>
+            <button class="btn" type="button">Show all branches</button>
           </div>
           <div class="v-status mono num"></div>
           <div class="v-hint" aria-hidden="true">${touch
@@ -146,10 +154,20 @@
       this.clearBtn = root.querySelector('.search .clear');
       this.results = root.querySelector('.results');
       this.legend = root.querySelector('.legend');
+      this.branchToggle = root.querySelector('.branch-toggle');
       this.panel = root.querySelector('.panel');
       this.panelIn = root.querySelector('.panel-in');
       this.resizer = root.querySelector('.resizer');
       this.status = root.querySelector('.v-status');
+      this.empty = root.querySelector('.v-empty');
+      this.empty.querySelector('button').addEventListener('click', () => {
+        this.map.hiddenCats.clear();
+        this.map.root.open = true;
+        this.map.layout(false);
+        this.map.fit();
+        this.renderLegend();
+        this.canvas.focus();
+      });
       this.hint = root.querySelector('.v-hint');
       this.announcer = root.querySelector('[data-announce]');
       this.needle = root.querySelector('.compass .needle');
@@ -196,11 +214,14 @@
     applyPrefs() {
       const p = this.prefs;
       this.root.dataset.panel = p.panel;
+      this.root.classList.toggle('no-motion', p.motion === false);
       this.root.style.setProperty('--panel-size', `${p.panelSize}px`);
       this.root.style.setProperty('--panel-height', `${p.panelHeight}px`);
       this.hint.hidden = !p.hints || this.hintDismissed;
       this.root.querySelector('.v-tools').hidden = !p.tools;
       this.legend.hidden = !p.legend;
+      this.branchToggle.hidden = !p.legend;
+      this.branchToggle.setAttribute('aria-expanded', 'false');
       const vertical = p.panel === 'bottom';
       this.resizer.setAttribute('aria-orientation', vertical ? 'horizontal' : 'vertical');
       this.updateResizerValue();
@@ -232,17 +253,54 @@
     /* ---------- events ---------- */
 
     wire() {
+      // In a narrow map, keep all filters within reach without obscuring the tree.
+      const toggle = this.branchToggle;
+      const expanded = () => toggle.getAttribute('aria-expanded') === 'true';
+      toggle.addEventListener('click', () => {
+        this.closeResults();
+        toggle.setAttribute('aria-expanded', String(!expanded()));
+      });
+      const dismiss = e => {
+        if (!expanded() || toggle.contains(e.target) || this.legend.contains(e.target)) return;
+        toggle.setAttribute('aria-expanded', 'false');
+      };
+      document.addEventListener('pointerdown', dismiss, true);
+      document.addEventListener('focusin', dismiss);
+      this.root.addEventListener('keydown', e => {
+        if (e.key !== 'Escape' || !expanded()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.focus();
+      }, true);
       // Search
       let timer;
-      this.input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => this.find(this.input.value), 120); });
-      this.input.addEventListener('keydown', e => this.searchKeys(e));
-      this.input.addEventListener('focus', () => { if (this.hits.length && this.input.value.trim()) this.openResults(); });
-      this.input.addEventListener('blur', () => setTimeout(() => this.closeResults(), 120));
+      const runSearch = () => { clearTimeout(timer); timer = null; this.find(this.input.value); };
+      this.input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(runSearch, 120); });
+      this.input.addEventListener('keydown', e => {
+        if (timer && ['Enter', 'ArrowDown', 'ArrowUp'].includes(e.key)) runSearch();
+        this.searchKeys(e);
+      });
+      this.input.addEventListener('focus', () => { if (this.input.value.trim()) this.openResults(); });
+      this.input.addEventListener('blur', () => setTimeout(() => {
+        if (document.activeElement !== this.input) this.closeResults();
+      }, 120));
       this.clearBtn.addEventListener('click', () => { this.input.value = ''; this.find(''); this.input.focus(); });
       this.results.addEventListener('mousedown', e => e.preventDefault()); // keep focus in the field
       this.results.addEventListener('click', e => {
         const row = e.target.closest('[data-ix]');
         if (row) this.pick(+row.dataset.ix);
+      });
+
+      // Home, End and arrows work within the toolbar without moving the map.
+      this.root.querySelector('.v-tools').addEventListener('keydown', e => {
+        const tools = [...e.currentTarget.querySelectorAll('button')];
+        const i = tools.indexOf(e.target);
+        const next = { Home: 0, End: tools.length - 1, ArrowLeft: i - 1, ArrowUp: i - 1,
+          ArrowRight: i + 1, ArrowDown: i + 1 }[e.key];
+        if (i < 0 || next === undefined) return;
+        e.preventDefault();
+        tools[(next + tools.length) % tools.length].focus();
       });
 
       // Navigation tools
@@ -362,16 +420,35 @@
 
     /* ---------- data ---------- */
 
+    clear() {
+      this.find('');
+      this.input.value = '';
+      this.results.replaceChildren();
+      this.legend.replaceChildren();
+      this.empty.hidden = true;
+      this.data = null;
+      this.show(null);
+      this.map.clear();
+    }
+
     load(data, opts = {}) {
+      this.input.value = '';
+      this.find('');
       this.data = data;
       this.searchCache = new WeakMap();
       this.map.setData(data.root, data.icons || {}, opts);
       this.renderLegend();
       this.renderStatus();
-      if (this.input.value.trim()) this.find(this.input.value); else this.show(null);
+      this.show(null);
+    }
+
+    updateEmpty() {
+      const kids = this.map.root.kids;
+      this.empty.hidden = !kids.length || kids.some(c => !this.map.hiddenCats.has(c.cat));
     }
 
     renderLegend() {
+      this.updateEmpty();
       this.legend.innerHTML = '';
       for (const c of this.map.root.kids) {
         const pend = !!c.raw.pend;
@@ -379,7 +456,9 @@
         b.addEventListener('click', () => {
           const hide = b.getAttribute('aria-pressed') === 'true';
           b.setAttribute('aria-pressed', String(!hide));
+          if (hide && this.map.selected?.cat === c.cat) this.map.select(null);
           this.map.setCategoryHidden(c.cat, hide);
+          this.updateEmpty();
         });
         this.legend.appendChild(b);
       }
@@ -403,7 +482,9 @@
       const on = !!q.trim();
       this.clearBtn.hidden = !on;
       if (!on) {
-        this.hits = []; this.map.setMatches(null);
+        this.hits = []; this.active = this.hitIx = -1;
+        this.results.replaceChildren();
+        this.map.setMatches(null);
         this.countEl.textContent = '';
         this.closeResults();
         return;
@@ -425,7 +506,8 @@
       const shown = this.hits.slice(0, 60);
       this.active = shown.length ? 0 : -1;
       if (!shown.length) {
-        this.results.innerHTML = `<div class="r-empty">Nothing on the map matches. Try fewer words, or filters like <span class="mono">in:browsers</span> or <span class="mono">is:extension</span>.</div>`;
+        this.input.removeAttribute('aria-activedescendant');
+        this.results.innerHTML = `<div class="r-empty"><strong>No matches</strong>Try a shorter name or remove a filter. Press Esc to close.</div>`;
         return;
       }
       const rows = shown.map((n, i) => {
@@ -443,18 +525,20 @@
       const more = this.hits.length > shown.length ? `<div class="r-more mono num">${fmtNum(this.hits.length - shown.length)} more lit on the map</div>` : '';
       const fuzzy = this.fuzzy ? '<div class="r-more">No exact matches. These have the same letters in order.</div>' : '';
       this.results.innerHTML = fuzzy + rows + more;
-      this.input.setAttribute('aria-activedescendant', 'v-r0');
+      if (!this.results.hidden) this.input.setAttribute('aria-activedescendant', 'v-r0');
     }
 
     openResults() {
       if (!this.input.value.trim()) return;
       this.results.hidden = false;
       this.input.setAttribute('aria-expanded', 'true');
+      if (this.active >= 0) this.input.setAttribute('aria-activedescendant', `v-r${this.active}`);
     }
 
     closeResults() {
       this.results.hidden = true;
       this.input.setAttribute('aria-expanded', 'false');
+      this.input.removeAttribute('aria-activedescendant');
     }
 
     setActive(i) {
@@ -490,7 +574,8 @@
 
     step(d) {
       if (!this.hits.length) return;
-      this.hitIx = (this.hitIx + d + this.hits.length) % this.hits.length;
+      this.hitIx = this.hitIx < 0 ? (d < 0 ? this.hits.length - 1 : 0)
+        : (this.hitIx + d + this.hits.length) % this.hits.length;
       this.countEl.textContent = `${fmtNum(this.hitIx + 1)} / ${fmtNum(this.hits.length)}`;
       this.focusNode(this.hits[this.hitIx]);
     }
@@ -498,14 +583,16 @@
     /** Open the branches above a node, select it and bring it into view. */
     focusNode(n, { keepOpen = false, quiet = false } = {}) {
       const m = this.map;
+      if (m.hiddenCats.delete(n.cat)) this.renderLegend();
+      const needsLayout = !n.vis || (!keepOpen && n.kids.length && !n.open);
       m.reveal(n);
       if (!keepOpen && n.kids.length && !n.open) n.open = true;
-      m.layout(false);
+      if (needsLayout) m.layout(false);
       m.select(n);
       if (quiet) m.ensureVisible(n); else m.centerOn(n, Math.max(m.view.k, 1.1));
     }
 
-    announce(text) { this.announcer.textContent = ''; setTimeout(() => { this.announcer.textContent = text; }, 30); }
+    announce(text) { clearTimeout(this.speechTimer); this.announcer.textContent = ''; this.speechTimer = setTimeout(() => { this.announcer.textContent = text; }, 30); }
 
     /* ---------- findings panel ---------- */
 
@@ -591,7 +678,9 @@
       else this.toast('Copying is not available here');
     }
 
-    toast(text) {
+    toast(text) { Viewer.notify(text); }
+
+    static notify(text) {
       let t = document.querySelector('.toast');
       if (!t) { t = el('<div class="toast" role="status"></div>'); document.body.appendChild(t); }
       t.textContent = text;

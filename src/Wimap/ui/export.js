@@ -21,15 +21,16 @@
   function shape(data, o) {
     const out = JSON.parse(JSON.stringify(data));
     out.root.c = (out.root.c || []).filter(c => o.branches.includes(c.ck));
-    const SEP = ['/', String.fromCharCode(92)];
-    let home = (data.home || '').toLowerCase();
-    while (home && SEP.includes(home[home.length - 1])) home = home.slice(0, -1);
+    const norm = s => s.toLowerCase().replaceAll('/', '\\').replace(/\\+$/, '');
+    const home = norm(data.home || '');
     // "C:\Users\Al" must not also match "C:\Users\Alice": the next character has to end the folder name.
-    const underHome = s => { const l = s.toLowerCase(); return !!home && l.startsWith(home) && (l.length === home.length || SEP.includes(l[home.length])); };
+    const underHome = s => { const l = norm(s); return l === home || l.startsWith(home + '\\'); };
     const strip = n => {
       if (!o.bookmarks && n.c) n.c = n.c.filter(k => !(k.k === 'group' && k.n === 'Bookmarks') && k.k !== 'bm' && k.k !== 'bmf');
       if (o.hideUser && home) {
-        for (const f of ['p', 'd']) {
+        // The Drives branch also labels the folder with its Windows account name.
+        if (n.k === 'folder' && n.p && norm(n.p) === home) n.n = '%USERPROFILE%';
+        for (const f of ['p', 'd', 'n']) {
           if (typeof n[f] === 'string' && underHome(n[f])) n[f] = '%USERPROFILE%' + n[f].slice(home.length);
         }
       }

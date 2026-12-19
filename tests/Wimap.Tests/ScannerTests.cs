@@ -50,6 +50,45 @@ public class FolderWalkerTests
     }
 
     [Fact]
+    public void Wide_directory_retains_only_largest_and_counts_the_remainder_exactly()
+    {
+        using var t = new TempDir();
+        for (int i = 1; i <= 150; i++) t.File($"file{i:D3}.bin", i);
+        var progress = new Progress();
+        var node = new FolderWalker(progress, CancellationToken.None) { MaxFiles = 3 }.Walk(t.Path, 1);
+        Assert.Equal(4, node.Children!.Count);
+        Assert.Equal(new long?[] { 150, 149, 148, 147 * 148 / 2 }, node.Children.Select(n => n.Size));
+        Assert.Equal("147 more files", node.Children.Last().Name);
+        Assert.Equal(150, progress.Read().files);
+        Assert.Equal(progress.Read().bytes, node.Size);
+    }
+
+    [Fact]
+    public void Executable_filter_preserves_all_sizes_without_listing_deep_executables()
+    {
+        using var t = new TempDir();
+        t.File("ignore.dat", 123);
+        t.File("a.EXE", 40);
+        t.File("sub/b.exe", 10);
+        t.File("sub/deep/c.exe", 7);
+        var node = new FolderWalker(new Progress(), CancellationToken.None) { ExeOnly = true }.Walk(t.Path, 4);
+        Assert.Equal(180, node.Size);
+        Assert.Equal("a.EXE", node.Children!.Last().Name);
+        Assert.Equal("b.exe", node.Children!.First().Children!.Last().Name);
+        Assert.Null(node.Children!.First().Children!.First().Children);
+    }
+
+    [Theory]
+    [InlineData(120, 1920, 1080, 1800, 1080)]
+    [InlineData(144, 2560, 1440, 2160, 1380)]
+    [InlineData(192, 1920, 1032, 1920, 1032)]
+    public void Window_respects_scaled_work_area(int dpi, int width, int height, int w, int h)
+    {
+        Assert.Equal(new System.Drawing.Size(w, h),
+            MainForm.InitialSize(new System.Drawing.Rectangle(-width, 0, width, height), dpi));
+    }
+
+    [Fact]
     public void Excluded_folders_are_skipped_entirely()
     {
         using var t = new TempDir();

@@ -43,6 +43,7 @@
   }
   let prefs = cleanPrefs(null);
   try { prefs = cleanPrefs(JSON.parse(localStorage.getItem('wimap:prefs') || 'null')); } catch { /* storage unavailable: defaults */ }
+  document.documentElement.classList.toggle('no-motion', !prefs.motion);
   const savePrefs = () => { try { localStorage.setItem('wimap:prefs', JSON.stringify(prefs)); } catch { /* not persisted */ } };
   const viewerPrefs = () => {
     const { panel, panelSize, panelHeight, tools, legend, hints, labelScale, links, icons, motion, rotateGestures } = prefs;
@@ -68,7 +69,7 @@
       case 'hello': emit({ type: 'hello', machine: 'This PC', user: 'you', version: 'dev', last: await sample() }); break;
       case 'scan': {
         const d = await sample();
-        if (!d) return;
+        if (!d) { emit({ type: 'error', operation: 'scan', message: 'No sample map found. Open a map file to explore it.' }); return; }
         const t0 = performance.now();
         let files = 0;
         const tick = setInterval(() => { files += 3211; emit({ type: 'tick', files, bytes: files * 912345, path: 'C:\\Program Files\\Example\\resources\\app' }); }, 150);
@@ -122,6 +123,7 @@
   }
 
   const openDialog = dlg => { if (!dlg.open) dlg.showModal(); };
+  const updates = window.WimapUpdates.bind($, send, on, openDialog);
   document.querySelectorAll('dialog').forEach(dlg => {
     // A click on the dimmed backdrop lands on the dialog element itself.
     dlg.addEventListener('click', e => { if (e.target === dlg || e.target.closest('[data-close]')) dlg.close(); });
@@ -137,7 +139,9 @@
     return new Promise(resolve => dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok'), { once: true }));
   }
 
-  const toast = text => (viewer ? viewer.toast(text) : console.info(text));
+  const toast = text => {
+    window.WimapViewer.notify(text);
+  };
 
   /* ---------- home ---------- */
 
@@ -150,10 +154,16 @@
       <span class="switch"><input type="checkbox" data-key="${key}" ${prefs.branches.includes(key) ? 'checked' : ''} aria-label="${b.label}"><span></span></span>`;
     rows.appendChild(row);
   }
-  $('startScan').disabled = prefs.branches.length === 0;
+  function checkBranches() {
+    const empty = !prefs.branches.length;
+    $('startScan').disabled = empty;
+    $('branchHelp').textContent = empty ? 'Choose a branch to start' : '';
+  }
+  checkBranches();
   rows.addEventListener('change', () => {
     prefs.branches = [...rows.querySelectorAll('input:checked')].map(i => i.dataset.key);
-    $('startScan').disabled = prefs.branches.length === 0;
+    checkBranches();
+    if (!state.last) showPreview();
     savePrefs();
   });
   bindSeg($('depthSeg'), prefs.depth, v => { prefs.depth = +v; savePrefs(); });
@@ -164,8 +174,8 @@
       preview.setData(state.last.root, state.last.icons, { openDepth: 2 });
       $('visualNote').textContent = `Your last map · ${fmtWhen(state.last.at)} · ${fmtNum(countNodes(state.last.root) - 1)} points`;
     } else {
-      preview.setData({ n: state.machine, k: 'root', c: ORDER.map(k => ({ n: BRANCHES[k].label, k: 'cat', ck: k })) }, {}, { openDepth: 2 });
-      $('visualNote').textContent = 'The branches Wimap will draw';
+      preview.setData({ n: state.machine, k: 'root', c: prefs.branches.map(k => ({ n: BRANCHES[k].label, k: 'cat', ck: k })) }, {}, { openDepth: 2 });
+      $('visualNote').textContent = prefs.branches.length ? 'The branches Wimap will draw' : 'Choose at least one branch to start';
     }
     $('openLast').hidden = !state.last;
   }
@@ -187,7 +197,14 @@
         onPrefs: p => { prefs.panel = p.panel; prefs.panelSize = p.panelSize; prefs.panelHeight = p.panelHeight; savePrefs(); },
       }, viewerPrefs());
     }
-    if (name === 'map') viewer.map.resize(); else preview.resize();
+    if (name === 'map') {
+      if (preview.root) preview.clear();
+      viewer.map.resize();
+    } else {
+      preview.resize();
+      if (viewer) viewer.clear();
+      state.data = null;
+    }
   }
 
   function setWhere(d) {
@@ -195,28 +212,43 @@
   }
 
   function openMap(d, extra, source = 'scan') {
+    if (state.data !== d) {
+      $('exName').value = '';
+      $('exWinget').checked = false;
+    }
     state.data = d;
     state.source = source;
     showScreen('map');
-    viewer.load(d, { openDepth: prefs.openDepth });
+    if (d.root === viewer.map.root?.raw) {
+      viewer.data = d;
+      viewer.renderLegend();
+    } else viewer.load(d, { openDepth: prefs.openDepth });
     viewer.renderStatus(extra ?? (d.ms ? `took ${secs(d.ms)}` : ''));
     setWhere(d);
+    viewer.canvas.inert = false;
     viewer.canvas.focus({ preventScroll: true });
   }
 
   function goHome() {
     if (state.scanning) return;
-    showPreview();
+    if (state.screen === 'home') {
+      ($('startScan').disabled ? rows.querySelector('input') : $('startScan')).focus();
+      return;
+    }
+    clearTimeout(hidePanel);
+    $('scanPanel').hidden = true;
     setWhere(null);
     showScreen('home');
-    $('startScan').focus();
+    showPreview();
+    ($('startScan').disabled ? rows.querySelector('input') : $('startScan')).focus();
   }
 
   /* ---------- scan ---------- */
 
-  let t0 = 0, clock = null;
+  let t0 = 0, clock = null, hidePanel = null;
   function startScan() {
-    if (state.scanning || !prefs.branches.length) return;
+    if (state.scanning || state.screen !== 'home' || !prefs.branches.length) return;
+    clearTimeout(hidePanel);
     state.scanning = true;
     showScreen('map');
     $('mapScreen').classList.add('scanning');
@@ -227,12 +259,19 @@
     const panel = $('scanPanel');
     panel.hidden = false;
     panel.classList.remove('leaving');
+    viewer.map.resize();
+    viewer.canvas.inert = true;
     $('spTitle').textContent = `Mapping ${state.machine}`;
     $('stages').innerHTML = ORDER.filter(k => prefs.branches.includes(k)).map(k =>
       `<li data-k="${k}" style="--c:var(--c-${k})"><span class="st"></span><span>${STAGE_NAME[k]}</span><span class="v num">waiting</span></li>`).join('');
-    $('spFiles').textContent = 'Starting';
+    $('scanProgress').max = prefs.branches.length;
+    $('scanProgress').value = 0;
+    $('spTime').textContent = '0.0 s';
+    $('scanStatus').textContent = `Scanning ${prefs.branches.length} ${prefs.branches.length === 1 ? 'branch' : 'branches'}`;
+    $('spFiles').textContent = 'Reading selected branches…';
     $('spPath').textContent = '';
     $('stopScan').disabled = false;
+    $('stopScan').focus({ preventScroll: true });
     t0 = performance.now();
     clearInterval(clock);
     clock = setInterval(() => { $('spTime').textContent = secs(performance.now() - t0); }, 100);
@@ -259,9 +298,13 @@
       case 'hello':
         state.machine = msg.machine || state.machine;
         state.version = msg.version || '';
+        updates.init(msg);
+        if (msg.channel === 'preview') document.querySelector('.word').textContent = 'Wimap Preview';
         try { state.last = msg.last ? sanitize(msg.last) : null; } catch { state.last = null; }
-        showPreview();
-        if (prefs.welcome) openWelcome();
+        if (state.screen === 'home') {
+          showPreview();
+          if (prefs.welcome) openWelcome();
+        }
         break;
       case 'stage': {
         const li = document.querySelector(`#stages li[data-k="${msg.key}"]`);
@@ -271,6 +314,8 @@
       case 'branch': {
         if (!state.scanning || !viewer) break;
         const li = document.querySelector(`#stages li[data-k="${msg.key}"]`);
+        // Icons can arrive with any branch, including a skipped one.
+        if (!msg.node) Object.assign(viewer.map.icons, msg.icons);
         if (msg.node) {
           viewer.map.putBranch(msg.node, msg.icons);
           viewer.data.icons = viewer.map.icons;
@@ -279,23 +324,43 @@
           viewer.map.fit(true);
           if (li) { li.className = 'done'; li.querySelector('.v').textContent = fmtNum(countNodes(msg.node) - 1); }
         } else if (li) { li.className = 'failed'; li.querySelector('.v').textContent = 'skipped'; }
+        const progress = $('scanProgress');
+        progress.value = document.querySelectorAll('#stages .done, #stages .failed').length;
+        $('scanStatus').textContent = `${progress.value} of ${progress.max} branches checked`;
+        if (progress.value === progress.max && !$('stopScan').disabled) {
+          $('spFiles').textContent = 'Finishing your map…';
+          $('spPath').textContent = '';
+          $('stopScan').disabled = true;
+        }
         break;
       }
       case 'tick':
-        if (state.scanning) { $('spFiles').textContent = `${fmtNum(msg.files)} files · ${fmtSize(msg.bytes)}`; $('spPath').textContent = msg.path || ''; }
+        if (state.scanning && !$('stopScan').disabled && msg.files) { $('spFiles').textContent = `${fmtNum(msg.files)} files · ${fmtSize(msg.bytes)}`; $('spPath').textContent = msg.path || ''; }
         break;
       case 'done': {
         state.scanning = false;
         clearInterval(clock);
-        const d = msg.data;
+        let d;
+        try { d = msg.summary ? viewer.map.finishScan(msg.summary, prefs.openDepth) : msg.data; }
+        catch (e) { emit({ type: 'error', operation: 'scan', message: e.message }); break; }
+        if (!d.root.c?.length) {
+          emit({ type: 'error', operation: 'scan', message: msg.cancelled
+            ? 'Scan stopped before any branches finished.' : 'No branches could be read. Try another selection.' });
+          break;
+        }
         if (!msg.cancelled) state.last = d;
+        $('spFiles').textContent = `${fmtNum(countNodes(d.root) - 1)} points · ${d.root.c.length} of ${prefs.branches.length} branches mapped`;
+        $('spPath').textContent = '';
         $('spTitle').textContent = msg.cancelled ? 'Stopped' : `Mapped in ${secs(d.ms)}`;
         $('stopScan').disabled = true;
         $('mapScreen').classList.remove('scanning');
         openMap(d, msg.cancelled ? 'stopped early' : `took ${secs(d.ms)}`);
         viewer.map.fit(true);
-        toast(`${fmtNum(countNodes(d.root) - 1)} points mapped in ${secs(d.ms)}`);
-        setTimeout(() => { $('scanPanel').classList.add('leaving'); setTimeout(() => { $('scanPanel').hidden = true; }, 320); }, 1600);
+        viewer.announce(`${msg.cancelled ? 'Scan stopped.' : 'Scan complete.'} ${$('spFiles').textContent}`);
+        hidePanel = setTimeout(() => {
+          $('scanPanel').classList.add('leaving');
+          hidePanel = setTimeout(() => { $('scanPanel').hidden = true; }, 320);
+        }, 1600);
         break;
       }
       case 'opened':
@@ -305,10 +370,17 @@
         break;
       case 'forgotten':
         state.last = null;
-        showPreview();
+        if (state.screen === 'home') showPreview();
         toast('Saved map forgotten');
         break;
       case 'error':
+        if (msg.operation === 'scan') {
+          state.scanning = false;
+          clearInterval(clock);
+          $('scanPanel').hidden = true;
+          $('mapScreen').classList.remove('scanning');
+          goHome();
+        }
         toast(msg.message || 'Something went wrong');
         $('exSave').disabled = false; $('exSave').textContent = 'Save HTML';
         $('imSave').disabled = false;
@@ -326,7 +398,7 @@
   /* ---------- export: HTML ---------- */
 
   const exDlg = $('exportDlg');
-  let exTimer = null, lastSaved = null;
+  let exTimer = null, lastSaved = null, previewRevision = 0;
   const fileName = t => t.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '').trim() || 'wimap';
 
   function exportOptions() {
@@ -342,6 +414,11 @@
   function openExport() {
     if (!hasMap()) return;
     const d = state.data;
+    // winget always inventories the running PC, even when viewing another PC's file.
+    $('exWinget').disabled = state.source === 'file';
+    $('exWingetHint').textContent = state.source === 'file'
+      ? 'Unavailable for imported maps. winget can only export this PC’s current apps.'
+      : 'Lists all supported apps on this PC, regardless of the branches selected above.';
     if (!$('exName').value) $('exName').value = `${d.machine || state.machine} map`;
     $('exHome').textContent = d.home || 'C:\\Users\\you';
     $('exBranches').innerHTML = (d.root.c || []).map(c =>
@@ -355,11 +432,13 @@
   }
 
   function refreshPreview(delay = 280) {
+    const revision = ++previewRevision;
     clearTimeout(exTimer);
     exTimer = setTimeout(async () => {
       const o = exportOptions();
       $('exFile').textContent = fileName(o.title) + '.html';
       const { html } = await window.WimapExport.build(state.data, o);
+      if (!exDlg.open || revision !== previewRevision) return;
       $('exSize').textContent = `${fmtSize(new Blob([html]).size)} file`;
       // The host serves the preview from a sandboxed address; a plain browser uses srcdoc.
       if (wv) send({ type: 'preview', html }); else $('exFrame').srcdoc = html;
@@ -367,7 +446,13 @@
   }
   on(msg => { if (msg.type === 'previewReady' && exDlg.open) $('exFrame').src = `__preview.html?v=${msg.id}`; });
 
-  exDlg.addEventListener('close', () => { clearTimeout(exTimer); $('exFrame').removeAttribute('src'); $('exFrame').removeAttribute('srcdoc'); });
+  exDlg.addEventListener('close', () => {
+    ++previewRevision;
+    if (wv) send({ type: 'clearPreview' });
+    clearTimeout(exTimer);
+    $('exFrame').removeAttribute('src');
+    $('exFrame').removeAttribute('srcdoc');
+  });
   // Typing a title only renames the file; the preview is rebuilt when an option is committed (checkbox, or leaving the field).
   $('exName').addEventListener('input', () => { $('exFile').textContent = fileName(exportOptions().title) + '.html'; });
   $('exForm').addEventListener('change', () => { $('exDone').hidden = true; $('exFoot').hidden = false; refreshPreview(); });
@@ -378,7 +463,7 @@
     const { html } = await window.WimapExport.build(state.data, o);
     $('exSave').disabled = true;
     $('exSave').textContent = 'Saving';
-    send({ type: 'saveFile', kind: 'html', name: fileName(o.title), data: html, encoding: 'text', winget: $('exWinget').checked });
+    send({ type: 'saveFile', kind: 'html', name: fileName(o.title), data: html, encoding: 'text', winget: state.source !== 'file' && $('exWinget').checked });
   });
   $('exOpen').addEventListener('click', () => lastSaved && send({ type: 'openFile', path: lastSaved }));
   $('exReveal').addEventListener('click', () => lastSaved && send({ type: 'reveal', path: lastSaved }));
@@ -473,6 +558,7 @@
   }
 
   function applyPrefs() {
+    document.documentElement.classList.toggle('no-motion', !prefs.motion);
     if (viewer) viewer.setPrefs(viewerPrefs());
     preview.setPrefs({ labelScale: prefs.labelScale, icons: prefs.icons, links: prefs.links, motion: prefs.motion });
     for (const [k, set] of Object.entries(prefSetters)) set(prefs[k]);
@@ -499,12 +585,14 @@
     wcDlg.returnValue = '';
     openDialog(wcDlg);
     if (!wcMap) wcMap = new window.WMap($('welcomeCanvas'), { order: ORDER, prefs: { icons: prefs.icons, motion: prefs.motion, links: prefs.links } });
+    wcMap.setPrefs({ icons: prefs.icons, motion: prefs.motion, links: prefs.links });
     wcMap.resize();
     const root = state.last ? state.last.root : { n: state.machine, k: 'root', c: ORDER.map(k => ({ n: BRANCHES[k].label, k: 'cat', ck: k })) };
     wcMap.setData(root, state.last ? state.last.icons : {}, { openDepth: 2 });
     wcMap.intro();
   }
   wcDlg.addEventListener('close', () => {
+    wcMap?.clear();
     prefs.welcome = !$('wcHide').checked;
     savePrefs();
     applyPrefs();
@@ -520,11 +608,11 @@
       ['Open or fold a branch', 'Click'], ['Zoom in on it', 'Double-click'], ['Touch: zoom and rotate', 'Pinch Twist'],
     ]],
     ['Keys', [
-      ['Find', '/'], ['Next match', 'Enter'], ['Move between items', '← → ↑ ↓'], ['Open or fold', 'Enter'],
+      ['Find', '/'], ['Next match', 'F3'], ['Previous match', 'Shift F3'], ['Switch pane', 'F6'], ['Move between items', '← → ↑ ↓'], ['Open or fold', 'Enter'],
       ['Zoom', '+ −'], ['Fit the map', '0'], ['Rotate', '[ ]'], ['Reset rotation', 'R'], ['Clear selection', 'Esc'],
     ]],
     ['App', [
-      ['New scan', 'Ctrl N'], ['Open a map file', 'Ctrl O'], ['Save map data', 'Ctrl S'],
+      ['Start scan from home', 'Ctrl Enter'], ['Stop scan', 'Esc'], ['New scan', 'Ctrl N'], ['Open a map file', 'Ctrl O'], ['Save map data', 'Ctrl S'],
       ['Export HTML', 'Ctrl E'], ['Export image', 'Ctrl Shift E'], ['Preferences', 'Ctrl ,'], ['Menu bar', 'Alt'],
     ]],
     ['Search', [
@@ -548,7 +636,7 @@
       { label: 'Exit', hint: 'Alt+F4', run: () => send({ type: 'exit' }) },
     ] },
     { label: 'Edit', items: [
-      { label: 'Find', keys: 'Ctrl+F', run: () => viewer.focusSearch(), enabled: onMap },
+      { label: 'Find', keys: 'Ctrl+F', run: () => viewer.focusSearch(), enabled: hasMap },
       '-',
       { label: 'Copy name', run: () => viewer.copy(viewer.map.selected.name, 'Name copied'), enabled: () => onMap() && !!viewer.map.selected },
       { label: 'Copy path', keys: 'Ctrl+Shift+C', run: () => viewer.copy(viewer.map.selected.raw.p, 'Path copied'), enabled: () => onMap() && !!viewer.map.selected?.raw.p },
@@ -583,6 +671,7 @@
       { label: 'Welcome screen', run: openWelcome, enabled: () => !state.scanning },
       { label: 'Shortcuts and search', keys: 'F1', run: () => openDialog($('keysDlg')) },
       '-',
+      { label: 'Updates…', run: updates.open },
       { label: 'About Wimap', run: () => { $('abVersion').textContent = state.version; openDialog($('aboutDlg')); } },
     ] },
   ];
@@ -595,7 +684,30 @@
     altAlone = e.key === 'Alt' && !e.repeat;
     if (e.defaultPrevented || document.querySelector('dialog[open]') || menubar.openIx !== -1) return;
     if (e.key === 'F10') { e.preventDefault(); menubar.focusBar(); return; }
-    if (e.key === '/' && !typing() && onMap()) { e.preventDefault(); viewer.focusSearch(); return; }
+    if (e.isComposing) return;
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key === 'Enter' && state.screen === 'home') {
+      e.preventDefault();
+      if (!e.repeat) startScan();
+      return;
+    }
+    if (state.scanning && e.key === 'Escape') { e.preventDefault(); $('stopScan').click(); return; }
+    if (hasMap() && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      if (e.key === 'F3') {
+        e.preventDefault();
+        if (!viewer.hits.length) viewer.focusSearch();
+        else { viewer.closeResults(); viewer.step(e.shiftKey ? -1 : 1); }
+        return;
+      }
+      if (e.key === 'F6') {
+        e.preventDefault();
+        const panes = [viewer.canvas, viewer.input];
+        if (viewer.map.selected) panes.push(viewer.panelIn.querySelector('.p-close'));
+        const i = panes.findIndex(p => p === document.activeElement || (p === panes[2] && viewer.panel.contains(document.activeElement)));
+        panes[i < 0 ? 0 : (i + (e.shiftKey ? -1 : 1) + panes.length) % panes.length].focus();
+        return;
+      }
+    }
+    if (e.key === '/' && !typing() && hasMap()) { e.preventDefault(); viewer.focusSearch(); return; }
     for (const { it, match } of accelerators) {
       if (!match(e)) continue;
       // Plain keys stay with a text field while typing; Ctrl shortcuts and F-keys work everywhere.

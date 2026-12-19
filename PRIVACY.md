@@ -1,14 +1,20 @@
 # Wimap privacy policy
 
-Last updated: November 25, 2026
+Last updated: December 19, 2026
 
 Wimap is a Windows app that maps what is installed and stored on your PC. This policy explains what it reads, what it keeps, and what it never does.
 
-## Everything stays on your PC
+## Your scan stays on your PC
 
-Wimap has no account, no server, no analytics and no ads. It does not send any information about you or your PC anywhere. Nothing it reads leaves your computer unless you export a map and share that file yourself.
+Wimap has no account, analytics or ads. It does not upload your scan. You decide whether to share an exported map.
 
-The only network activity happens when you ask for it:
+## Updates and online actions
+
+Microsoft Store manages updates for the Store edition. The Store build does not check GitHub.
+
+In GitHub editions from 1.0.4, Help › Updates lets you check for a new release or enable automatic checks at launch, at most once a day. Both use the same public GitHub API request. GitHub receives your IP address and a fixed Wimap client name. The request includes no scan, files, account name, device identifier or installed version. Wimap stores your choice, the last check time and latest release number locally. Automatic checks are off by default and can be disabled in the same menu.
+
+Other actions that may use the network include the following.
 
 - opening a link from the map opens it in your web browser
 - if you tick "winget restore file" when exporting, Windows' own winget tool runs, and it may refresh its package list online
@@ -46,7 +52,7 @@ On your PC, in `%LOCALAPPDATA%\Wimap` (or the Microsoft Store app's own data fol
 
 ## Exported files
 
-When you export a map as HTML, JSON or an image, Wimap writes it where you choose. What goes in depends on the options you pick before saving: you can leave out bookmarks, hide your user folder from paths, and drop app icons. Once saved, the file is yours; Wimap does not upload or track it.
+When you export a map as HTML, JSON or an image, Wimap writes it where you choose. The HTML export can omit bookmarks, mask your home folder and drop app icons. These options do not apply to raw JSON, images or the separate winget file. Check all files before sharing. Computer names, filenames, titles and other personal information may still be visible. The winget file lists supported apps on the current PC even if those branches are excluded from HTML.
 
 ## Children
 

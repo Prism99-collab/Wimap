@@ -14,7 +14,12 @@ static class Program
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
     };
 
-    public static readonly string DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Wimap");
+#if WIMAP_PREVIEW
+    internal const string AppName = "Wimap Preview";
+#else
+    internal const string AppName = "Wimap";
+#endif
+    public static readonly string DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
 
     [STAThread]
     static int Main(string[] args)
@@ -37,7 +42,7 @@ static class Program
         TaskScheduler.UnobservedTaskException += (_, e) => { Log.Error("unobserved task", e.Exception); e.SetObserved(); };
 
         // The installer looks for this name (AppMutex) to ask the user to close Wimap before updating or removing it.
-        using var running = new Mutex(false, "Wimap.App.Running");
+        using var running = new Mutex(false, AppName + ".App.Running");
         ApplicationConfiguration.Initialize();
         Application.Run(new MainForm());
         return 0;

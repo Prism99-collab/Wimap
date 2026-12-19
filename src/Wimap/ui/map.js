@@ -55,6 +55,14 @@
       this.readColors();
       this.bindPointer();
       new ResizeObserver(() => this.resize()).observe(canvas);
+      // Moving between monitors can change pixel density without changing CSS dimensions.
+      const watchDensity = () => {
+        matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener('change', () => {
+          this.resize();
+          watchDensity();
+        }, { once: true });
+      };
+      watchDensity();
       this.resize();
     }
 
@@ -72,65 +80,105 @@
     setPrefs(p) {
       if (p.labelScale !== undefined && p.labelScale !== this.prefs.labelScale) for (const n of this.nodes) n.cw = undefined;
       Object.assign(this.prefs, p);
+      if (p.motion === false) this.settle();
       this.invalidate();
     }
 
     /* ---------- data ---------- */
 
+    clear() {
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+      this.stopMotion();
+      this.nodes = []; this.visible = []; this.exiting = [];
+      this.icons = {}; this.images.clear();
+      this.lastTap = this.root = this.selected = this.hover = this.matches = this.matchPath = null;
+      this.anim = this.introAnim = this.projected = this.linkCache = this.pendingHover = null;
+      // A hidden full-window canvas can hold tens of MB on high-density displays.
+      this.w = this.h = 0;
+      this.cv.width = this.cv.height = 1;
+    }
+
     setData(root, icons = {}, { openDepth = 2, keepView = false } = {}) {
+      if (!keepView) {
+        this.hiddenCats.clear();
+        this.stopMotion();
+        this.introAnim = null;
+      }
       if (icons !== this.icons) this.images.clear();
       this.icons = icons || {};
       this.nodes = [];
-      let id = 0;
-      const walk = (raw, parent, depth, cat, index) => {
-        const name = String(raw.n ?? '');
-        const n = {
-          id: id++, raw, name, kind: raw.k, parent, depth, index, kids: [],
-          cat: depth === 1 ? (raw.ck || 'apps') : cat, open: depth < openDepth,
-          r: 0, th: 0, cr: 0, cth: 0, fr: 0, fth: 0, px: 0, py: 0, pa: 0, vk: [],
-          label: clip(name), lw: undefined, cw: undefined, vis: false, exit: false,
-          g: 1, gt: 1, // entrance progress (eased, raw); 1 outside the intro
-        };
-        this.nodes.push(n);
-        if (Array.isArray(raw.c)) raw.c.forEach((c, i) => n.kids.push(walk(c, n, depth + 1, n.cat, i)));
-        n.total = n.kids.reduce((a, k) => a + k.total, 0) + n.kids.length;
-        return n;
-      };
-      this.root = walk(root, null, 0, null, 0);
+      this.root = this.makeNode(root, null, 0, null, 0, openDepth);
+      this.indexTree();
       this.visible = []; this.exiting = []; this.anim = null; this.anchor = null;
-      this.selected = this.hover = null;
+      this.lastTap = this.selected = this.hover = null;
       this.matches = this.matchPath = null;
       this.layout(true);
       if (!keepView) this.fit(false);
       this.invalidate();
     }
 
-    /** Add or replace one category branch while a scan is running, keeping what is already open. */
+    makeNode(raw, parent, depth, cat, index, openDepth) {
+      const name = String(raw.n ?? '');
+      const n = {
+        raw, name, kind: raw.k, parent, depth, index, kids: [],
+        cat: depth === 1 ? (raw.ck || 'apps') : cat, open: depth < openDepth,
+        r: 0, th: 0, cr: 0, cth: 0, fr: 0, fth: 0, px: 0, py: 0, pa: 0, vk: [],
+        label: clip(name), lw: undefined, cw: undefined, vis: false, exit: false,
+        g: 1, gt: 1, // entrance progress (eased, raw); 1 outside the intro
+      };
+      if (Array.isArray(raw.c)) raw.c.forEach((c, i) => n.kids.push(this.makeNode(c, n, depth + 1, n.cat, i, openDepth)));
+      n.total = n.kids.reduce((a, k) => a + k.total, 0) + n.kids.length;
+      return n;
+    }
+
+    indexTree() {
+      this.nodes.length = 0;
+      const visit = n => { this.nodes.push(n); n.kids.forEach(visit); };
+      visit(this.root);
+    }
+
+    // Keep earlier branches, including their measured labels and folding state.
     putBranch(raw, icons) {
       if (!this.root) return;
       Object.assign(this.icons, icons || {});
-      const rootRaw = this.root.raw;
-      rootRaw.c = rootRaw.c || [];
-      const i = rootRaw.c.findIndex(c => c.ck === raw.ck);
-      if (i >= 0) rootRaw.c[i] = raw; else rootRaw.c.push(raw);
-      const order = this.opts.order || [];
-      rootRaw.c.sort((a, b) => order.indexOf(a.ck) - order.indexOf(b.ck));
-      const prev = new Map(this.nodes.map(n => [this.key(n), n]));
-      this.setData(rootRaw, this.icons, { openDepth: 2, keepView: true });
-      for (const n of this.nodes) {
-        const p = prev.get(this.key(n));
-        if (p) { n.cr = p.cr; n.cth = p.cth; n.open = p.open || n.depth < 2; continue; }
-        const pp = n.parent && prev.get(this.key(n.parent));
-        if (pp) { n.cr = pp.cr; n.cth = pp.cth; }
-      }
+      const root = this.root, order = this.opts.order || [];
+      const i = root.kids.findIndex(c => c.cat === raw.ck);
+      const next = this.makeNode(raw, root, 1, raw.ck, i, 2);
+      if (i >= 0) {
+        const old = root.kids[i];
+        if (this.selected?.cat === old.cat) this.select(null);
+        if (this.hover?.cat === old.cat) this.hover = null;
+        next.cr = old.cr; next.cth = old.cth;
+        root.kids[i] = next;
+        // Transfer the placeholder's slot so it doesn't animate out on top of the new branch.
+        const slot = this.visible.indexOf(old);
+        if (slot >= 0) this.visible[slot] = next;
+      } else root.kids.push(next);
+      root.kids.sort((a, b) => order.indexOf(a.cat) - order.indexOf(b.cat));
+      root.kids.forEach((n, j) => { n.index = j; });
+      root.raw.c = root.kids.map(n => n.raw);
+      root.total = root.kids.reduce((sum, n) => sum + 1 + n.total, 0);
+      this.indexTree();
       this.layout(false);
     }
 
-    /** Stable identity across reloads: category key plus names along the path. */
-    key(n) {
-      const a = [];
-      for (let x = n; x && x.depth > 0; x = x.parent) a.push(x.depth === 1 ? x.cat : x.name + '#' + x.index);
-      return a.reverse().join('/');
+    finishScan({ keys, size, ...data }, openDepth) {
+      const root = this.root;
+      const kids = keys.map(key => root.kids.find(c => c.cat === key && !c.raw.pend));
+      if (kids.some(n => !n)) throw new Error('A scan branch was interrupted. Open the saved map or scan again.');
+      root.kids = kids;
+      root.raw.c = kids.map((n, i) => { n.index = i; return n.raw; });
+      if (size != null) root.raw.s = size;
+      root.total = kids.reduce((sum, n) => sum + 1 + n.total, 0);
+      this.indexTree();
+      for (const n of this.nodes) n.open = n.depth < openDepth;
+      this.hover = null;
+      this.hiddenCats.clear();
+      this.select(null);
+      this.stopMotion();
+      this.layout(true);
+      return { ...data, root: root.raw, icons: this.icons };
     }
 
     /** Label widths are measured on first use; thousands of hidden nodes never pay for it. */
@@ -186,7 +234,7 @@
 
       const animate = !instant && this.prefs.motion;
       const prev = this.visible;
-      const wasVisible = new Set(prev);
+      const wasVisible = animate ? new Set(prev) : null;
       for (const n of prev) n.vis = false;
       for (const n of vis) n.vis = true;
 
@@ -212,6 +260,7 @@
           this.exiting.push(n);
         }
       }
+      this.linkCache = this.projected = null;
       this.visible = vis;
       this.anim = animate ? { t0: performance.now(), dur: 480 } : null;
       if (!animate) this.anchor = null;
@@ -241,11 +290,12 @@
       for (const n of this.visible) {
         if (n.depth === 0) { n.idel = 0; n.idur = 700; }
         else if (n.depth === 1) { n.idel = 160 + sweep(n) * 340; n.idur = 900; }
-        else { n.idel = n.parent.idel + 300 + Math.min(n.parent.vk.indexOf(n), 24) * 16; n.idur = 800; }
+        else { n.idel = n.parent.idel + 300 + Math.min(n.index, 24) * 16; n.idur = 800; }
         n.g = n.gt = 0;
         end = Math.max(end, n.idel + n.idur);
       }
       const now = performance.now();
+      this.projected = null;
       this.introAnim = { t0: now, end };
       // The camera arrives with the map: from slightly smaller and turned, into place.
       const to = { ...this.view }, cx = this.w / 2, cy = this.h / 2, f = 0.86, da = -0.16;
@@ -370,12 +420,29 @@
 
     fit(animate = true) {
       if (!this.visible.length || !this.w) return;
-      const v = this.fitView(this.w, this.h, { top: this.opts.padTop || 0 });
+      const top = this.opts.padTop || 0;
+      const bottom = top ? (this.h <= 405 ? 54 : 30) : 0;
+      const pad = Math.min(26, .055 * Math.min(this.w, this.h));
+      const v = this.fitView(this.w, this.h - bottom, { top, pad });
+      // At overview scale the outer text is hidden. Fit the points instead of
+      // leaving a wide margin for labels which won't be drawn until zoomed in.
+      const threshold = .62 / this.prefs.labelScale;
+      if (v.k < threshold && this.visible.some(n => n.depth > 1)) {
+        const radius = this.visible.reduce((max, n) => Math.max(max, n.r), 1);
+        const room = Math.min(this.w, this.h - top - bottom) - 2 * pad;
+        const k = clampK(Math.min(threshold, room / (radius * 2)));
+        if (k > v.k) {
+          v.k = k;
+          v.x = this.w / 2;
+          v.y = (this.h + top - bottom) / 2;
+        }
+      }
+      this.fittedTarget = { ...v };
       if (animate) this.tweenView(v); else { this.view = v; this.invalidate(); }
     }
 
     zoomBy(f, cx = this.w / 2, cy = this.h / 2) {
-      const base = this.goal || this.view;
+      const base = this.viewAnim?.to || this.goal || this.view;
       const k = clampK(base.k * f), s = k / base.k;
       this.tweenView({ k, x: cx - (cx - base.x) * s, y: cy - (cy - base.y) * s, r: base.r }, 240);
     }
@@ -410,7 +477,7 @@
       const cv = this.cv;
       const pts = new Map();
       let g = null;        // current gesture
-      let lastTap = null;  // for double-tap
+      this.lastTap = null;  // for double-tap
 
       const pair = () => {
         const [a, b] = [...pts.values()];
@@ -433,7 +500,11 @@
 
       cv.addEventListener('pointermove', e => {
         const p = this.local(e);
-        if (!pts.has(e.pointerId)) { this.pendingHover = p; this.invalidate(); return; }
+        if (!pts.has(e.pointerId)) {
+          this.pendingHover = p;
+          if (!this.raf) this.raf = requestAnimationFrame(t => this.frame(t));
+          return;
+        }
         pts.set(e.pointerId, p);
         if (!g) return;
         if (g.mode === 'pinch') {
@@ -480,14 +551,16 @@
         g = null;
         if (cancelled) return;
         if (!gesture.moved) {
-          if (gesture.button !== 2) this.tap(this.local(e), lastTap, t => { lastTap = t; });
+          if (gesture.button !== 2) this.tap(this.local(e), this.lastTap, t => { this.lastTap = t; });
         } else if (gesture.mode === 'pan' && this.prefs.motion) this.fling(gesture.samples);
       };
       cv.addEventListener('pointerup', e => end(e, false));
       cv.addEventListener('pointercancel', e => end(e, true));
       cv.addEventListener('contextmenu', e => e.preventDefault());
       cv.addEventListener('pointerleave', () => {
+        this.pendingHover = null;
         if (pts.size || !this.hover) return;
+        cv.style.cursor = 'grab';
         this.hover = null;
         this.invalidate();
       });
@@ -556,7 +629,7 @@
           if (d < reach && d < bestD) { best = n; bestD = d; continue; }
         }
         if (n.depth === 0 || !this.labelShown(n, this.view)) continue;
-        if (!n.vk.length) {
+        if (!n.vk.length && n.depth !== 1) {
           const ux = Math.cos(n.pa), uy = Math.sin(n.pa);
           const along = dx * ux + dy * uy;
           if (along <= 0) continue;
@@ -564,8 +637,10 @@
           if (along < this.radius(n) + 8 + this.labelWidth(n) && across < 7 * s && across + 4 < bestD) { best = n; bestD = across + 4; }
         } else {
           const left = Math.cos(n.pa) < -0.01;
-          const w = this.labelWidth(n), fs = (n.depth === 1 ? 15 : 12.5) * s;
-          const x0 = left ? n.px - 10 - w : n.px + 10, x1 = left ? n.px - 10 : n.px + 10 + w;
+          const scale = this.flatScale(n, k);
+          const w = this.labelWidth(n) * scale, fs = (n.depth === 1 ? 15 : 12.5) * s * scale;
+          const offset = this.radius(n) + 7;
+          const x0 = left ? n.px - offset - w : n.px + offset, x1 = left ? n.px - offset : n.px + offset + w;
           if (wx > x0 && wx < x1 && Math.abs(dy) < fs * 0.7 && 6 < bestD) { best = n; bestD = 6; }
         }
       }
@@ -581,9 +656,14 @@
 
     resize() {
       const r = this.cv.getBoundingClientRect();
+      if (!r.width || !r.height) return;
       // Above 2x the extra pixels cost more than they show.
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const first = !this.w;
+      const target = this.viewAnim?.to || this.view;
+      const refit = this.fittedTarget && !this.goal && !this.inertia &&
+        ['x', 'y', 'k', 'r'].every(key => Math.abs(target[key] - this.fittedTarget[key]) < 0.001);
+      if (this.w === r.width && this.h === r.height && this.dpr === dpr) return;
       // Keep whatever is in the middle in the middle when the canvas changes size,
       // including where a running animation is heading (a panel often opens mid-animation).
       if (!first && r.width && r.height) {
@@ -594,7 +674,10 @@
       this.w = r.width; this.h = r.height; this.dpr = dpr;
       this.cv.width = Math.max(1, Math.round(r.width * dpr));
       this.cv.height = Math.max(1, Math.round(r.height * dpr));
-      if (first && this.root) this.fit(false);
+      if ((first || refit) && this.root) {
+        this.stopMotion();
+        this.fit(false);
+      }
       this.invalidate();
     }
 
@@ -719,9 +802,15 @@
       if (!this.root) return;
 
       const all = this.exiting.length ? this.visible.concat(this.exiting) : this.visible;
-      for (const n of all) {
-        const a = n.cth + rot;
-        n.pa = a; n.px = Math.cos(a) * n.cr; n.py = Math.sin(a) * n.cr;
+      // Pans and zooms only change the canvas transform, not world coordinates.
+      const stable = !this.anim && !this.introAnim && !this.exiting.length;
+      if (!stable || this.projected !== this.visible || this.projectedRotation !== rot) {
+        this.projected = stable ? this.visible : null;
+        this.projectedRotation = rot;
+        for (const n of all) {
+          const a = n.cth + rot;
+          n.pa = a; n.px = Math.cos(a) * n.cr; n.py = Math.sin(a) * n.cr;
+        }
       }
       const m = 260 / k;
       const x0 = -vx / k - m, y0 = -vy / k - m, x1 = (W - vx) / k + m, y1 = (H - vy) / k + m;
@@ -735,22 +824,31 @@
       c.setTransform(k * dpr, 0, 0, k * dpr, vx * dpr, vy * dpr);
 
       // Links, batched by colour and state so each batch is one path.
-      const batches = new Map();
-      for (const n of all) {
+      // At overview zoom cache dense, settled link geometry across pan/zoom frames.
+      // Detail zoom still culls offscreen links. Exports always use the original path.
+      const cacheable = stable && !clean && all.length > 400 && k < .65 && typeof Path2D !== 'undefined';
+      const cached = this.linkCache;
+      const reuse = cacheable && cached?.nodes === all && cached.rot === rot &&
+        cached.matchPath === matchPath && cached.style === this.prefs.links;
+      const batches = reuse ? cached.batches : new Map();
+      if (!reuse) for (const n of all) {
         const p = n.parent;
         if (!p || n.gt <= 0) continue;
-        if (!inside(n.px, n.py) && !inside(p.px, p.py) && !inside((n.px + p.px) / 2, (n.py + p.py) / 2)) continue;
+        if (!cacheable && !inside(n.px, n.py) && !inside(p.px, p.py) && !inside((n.px + p.px) / 2, (n.py + p.py) / 2)) continue;
         const state = n.exit ? 2 : dim(n) ? 1 : 0;
         const key = n.cat + state + (n.depth === 1 ? 'a' : 'b');
         let b = batches.get(key);
         if (!b) batches.set(key, (b = { color: this.color(n), state, top: n.depth === 1, list: [] }));
-        b.list.push(n);
+        if (cacheable) this.link(b.path ||= new Path2D(), n);
+        else b.list.push(n);
       }
+      if (!reuse) this.linkCache = cacheable ? { nodes: all, rot, matchPath, style: this.prefs.links, batches } : null;
       c.lineCap = 'round';
       for (const b of batches.values()) {
         c.strokeStyle = b.color;
         c.globalAlpha = b.state === 1 ? 0.08 : b.state === 2 ? 0.15 : 0.38;
         c.lineWidth = (b.top ? 2 : 1.1) * lw;
+        if (b.path) { c.stroke(b.path); continue; }
         c.beginPath();
         for (const n of b.list) this.link(c, n);
         c.stroke();
@@ -786,8 +884,8 @@
       this.radialLabels(c, radial, false, view, dpr);
       this.radialLabels(c, strong, true, view, dpr);
       c.setTransform(k * dpr, 0, 0, k * dpr, vx * dpr, vy * dpr);
-      this.flatLabels(c, flat);
-      this.drawRoot(c, clean);
+      this.flatLabels(c, flat, k);
+      this.drawRoot(c, clean, k);
     }
 
     link(c, n) {
@@ -850,13 +948,18 @@
       }
     }
 
-    flatLabels(c, list) {
+    // Keep branch names readable at overview zoom. The same scale is used for hit testing.
+    flatScale(n, k) {
+      return n.depth === 1 ? Math.min(2.6, Math.max(1, .84 / k)) : 1;
+    }
+
+    flatLabels(c, list, k) {
       if (!list.length) return;
       const s = this.prefs.labelScale;
       c.lineJoin = 'round';
       for (const { n, fade, emph } of list) {
         const left = Math.cos(n.pa) < -0.01;
-        const fs = (n.depth === 1 ? 15 : 12.5) * s;
+        const fs = (n.depth === 1 ? 15 : 12.5) * s * this.flatScale(n, k);
         c.globalAlpha = fade;
         c.font = `${n.depth === 1 || emph ? 600 : 500} ${fs}px ${FONT}`;
         c.textAlign = left ? 'right' : 'left';
@@ -865,7 +968,7 @@
         c.strokeText(n.label, lx, n.py);
         c.fillStyle = this.col.fg;
         c.fillText(n.label, lx, n.py);
-        if ((n.depth === 1 && n.total > 0) || (n.kids.length && !n.open)) {
+        if (k * s >= .84 && ((n.depth === 1 && n.total > 0) || (n.kids.length && !n.open))) {
           const t = String(n.total), gap = this.labelWidth(n) * 1.03 + 8;
           const tx = lx + (left ? -gap : gap);
           c.font = `${11 * s}px ${MONO}`;
@@ -875,21 +978,41 @@
       }
     }
 
-    drawRoot(c, clean) {
+    drawRoot(c, clean, k) {
       const n = this.root;
       if (n.gt <= 0) return;
       c.globalAlpha = Math.min(1, n.gt * 2);
       c.beginPath(); c.arc(0, 0, HUB * (0.6 + 0.4 * n.g), 0, TAU);
       c.fillStyle = this.col.accent; c.fill();
       if (!clean && n === this.selected) { c.beginPath(); c.arc(0, 0, HUB + 6, 0, TAU); c.lineWidth = 2; c.strokeStyle = this.col.fg; c.stroke(); }
-      let fs = 15;
-      this.mctx.font = `600 ${fs}px ${FONT}`;
-      while (this.mctx.measureText(n.name).width > 78 && fs > 9) { fs -= 1; this.mctx.font = `600 ${fs}px ${FONT}`; }
+      // Long PC names can run outside the hub. Measure once per zoom range,
+      // keeping the full name available in the details panel.
+      const target = Math.max(15, Math.min(19, Math.round(12 / k)));
+      if (n.hubLabel?.target !== target) {
+        let fs = target;
+        const chars = Array.from(n.label);
+        const width = text => this.mctx.measureText(text).width;
+        this.mctx.font = `600 ${fs}px ${FONT}`;
+        while (width(n.label) > 78 && fs > 12) {
+          this.mctx.font = `600 ${--fs}px ${FONT}`;
+        }
+        let lines = [n.label];
+        if (width(n.label) > 78) {
+          let split = Math.ceil(chars.length / 2);
+          while (split > 1 && width(chars.slice(0, split).join('')) > 74) split--;
+          const tail = chars.slice(split);
+          const clipped = width(tail.join('')) > 74;
+          if (clipped) while (tail.length && width(tail.join('') + '…') > 74) tail.pop();
+          lines = [chars.slice(0, split).join(''), tail.join('') + (clipped ? '…' : '')];
+        }
+        n.hubLabel = { target, fs, lines };
+      }
+      const { fs, lines } = n.hubLabel;
       c.globalAlpha = clamp01((n.gt - 0.35) / 0.65);
       c.fillStyle = this.col.ink;
       c.textAlign = 'center'; c.textBaseline = 'middle';
       c.font = `600 ${fs}px ${FONT}`;
-      c.fillText(n.name, 0, 1);
+      lines.forEach((line, i) => c.fillText(line, 0, 1 + (i - (lines.length - 1) / 2) * (fs + 2)));
     }
 
     /* ---------- export ---------- */

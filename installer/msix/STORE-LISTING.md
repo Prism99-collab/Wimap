@@ -52,11 +52,11 @@ Answer the questionnaire as a utility with no user interaction, no shared locati
 >
 > When you're done, save the map as a single HTML file that opens offline in any browser. It comes with a reinstall list: every app, extension and tool with a link to get it again, and boxes to tick as you set up the new PC. You can also save the map as a PNG, JPEG or SVG image.
 >
-> Everything stays on your PC. Wimap has no account and sends nothing anywhere. It reads names, sizes and versions, never passwords, cookies, browsing history or API keys.
+> Wimap keeps your scan on this PC. You choose which files to export. No account is required. It reads names, sizes and versions, never passwords, cookies, browsing history or API keys.
 
 **What's new in this version:**
 
-> First release in the Microsoft Store.
+> Wimap now fits better on smaller and high-DPI displays. Large scans use less temporary memory, and the progress bar shows how many branches have finished. Search reveals matches in hidden branches. Use F3 and Shift+F3 to move between matches, F6 to switch panes and F1 for all shortcuts. This update also fixes home folder masking in HTML exports and improves scan recovery.
 
 **Features** (one per line, up to 20):
 
@@ -68,7 +68,7 @@ Answer the questionnaire as a utility with no user interaction, no shared locati
 > Exports one offline HTML file with a reinstall checklist
 > Exports PNG, JPEG and SVG images
 > Optional winget file to reinstall apps on a new PC
-> No account, no tracking, nothing leaves your PC
+> No account or tracking. Scans stay on your PC.
 
 **Search terms** (up to 7):
 
@@ -84,4 +84,4 @@ Paste this into **Submission options › Notes for certification**, and the seco
 
 > Wimap needs no account or test data. Start it and click "Map this PC"; a scan takes a few seconds and draws a map of the PC. Help › Shortcuts and search lists the controls.
 >
-> runFullTrust: Wimap is a desktop app (.NET with WebView2) packaged as MSIX. To build the map it reads the Windows registry (installed programs, startup entries, fonts), the folders where programs are installed, other apps' settings files (AI tools, browser bookmark and extension files) and the user's folders. None of this is possible from an app container. Wimap does not modify other apps, does not run code it downloads, and sends no data off the device.
+> Wimap is a .NET 8 desktop app with WebView2. It needs runFullTrust to read installed program, startup and font entries in the registry and scan selected folders, browser bookmarks and extension metadata outside the app container. It does not modify scanned programs or upload the inventory. Settings and the last map are saved locally. Users can export maps or request a reinstall list via the installed winget tool, which may refresh its package sources. Microsoft Store manages updates.

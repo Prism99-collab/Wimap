@@ -45,10 +45,14 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "Wimap";
+        Text = Program.AppName;
         BackColor = Bg;
-        MinimumSize = new Size(960, 640);
-        Size = new Size(1440, 920);
+        // Size the shell in device-independent units, capped by the usable desktop.
+        AutoScaleMode = AutoScaleMode.None;
+        var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        SetWindowLimits(area, DeviceDpi);
+        Size = InitialSize(area, DeviceDpi);
+        DpiChanged += (_, e) => SetWindowLimits(Screen.FromRectangle(e.SuggestedRectangle).WorkingArea, e.DeviceDpiNew);
         StartPosition = FormStartPosition.CenterScreen;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         RestorePlacement();
@@ -202,6 +206,12 @@ public sealed class MainForm : Form
             switch (type)
             {
                 case "hello": await HelloAsync(); break;
+#if !WIMAP_STORE && !WIMAP_PREVIEW
+                case "checkUpdates":
+                    try { Post(new { type = "release", version = await Updates.LatestAsync() }); }
+                    catch (Exception) { Post(new { type = "release", unavailable = true }); }
+                    break;
+#endif
                 case "scan": await ScanAsync(ReadOptions(m)); break;
                 case "cancel": _scanCts?.Cancel(); break;
                 case "reveal": Reveal(Str(m, "path")); break;
@@ -209,6 +219,7 @@ public sealed class MainForm : Form
                 case "openFile": OpenSavedFile(Str(m, "path")); break;
                 case "saveFile": await SaveFileAsync(m!); break;
                 case "openMap": await OpenMapAsync(); break;
+                case "clearPreview": _preview = ""; break;
                 case "preview":
                     _preview = Str(m, "html") ?? "";
                     Post(new { type = "previewReady", id = ++_previewId });
@@ -223,7 +234,7 @@ public sealed class MainForm : Form
         catch (Exception ex)
         {
             Log.Error($"message {type}", ex);
-            Post(new { type = "error", message = ex.Message });
+            Post(new { type = "error", operation = type, message = ex.Message });
         }
     }
 
@@ -250,9 +261,9 @@ public sealed class MainForm : Form
             }
             catch (Exception ex) { Log.Error("read last scan", ex); last = null; }
         }
-        var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
+        var version = Updates.Installed.ToString(3);
         // Raw JSON is spliced in so a multi-megabyte scan is not parsed and re-serialized.
-        PostRaw($"{{\"type\":\"hello\",\"machine\":{JsonSerializer.Serialize(Environment.MachineName)},\"user\":{JsonSerializer.Serialize(Environment.UserName)},\"version\":\"{version}\",\"last\":{last ?? "null"}}}");
+        PostRaw($"{{\"type\":\"hello\",\"channel\":\"{Updates.Channel}\",\"machine\":{JsonSerializer.Serialize(Environment.MachineName)},\"user\":{JsonSerializer.Serialize(Environment.UserName)},\"version\":\"{version}\",\"last\":{last ?? "null"}}}");
     }
 
     /* ---------- scanning ---------- */
@@ -284,14 +295,14 @@ public sealed class MainForm : Form
         if (!Current()) return;
 
         var cancelled = cts.IsCancellationRequested;
-        var json = await Task.Run(() => JsonSerializer.Serialize(result, Program.Json));
-        if (!cancelled)
+        if (!cancelled && result.Root.Children is { Count: > 0 })
         {
             try
             {
                 // Written to a temp file first so a crash never leaves half a map behind.
                 var tmp = _lastScan + ".tmp";
-                await File.WriteAllTextAsync(tmp, json);
+                await using (var file = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true))
+                    await JsonSerializer.SerializeAsync(file, result, Program.Json);
                 File.Move(tmp, _lastScan, overwrite: true);
             }
             catch (Exception ex)
@@ -301,7 +312,19 @@ public sealed class MainForm : Form
                 Post(new { type = "error", message = "The map could not be kept for next time: " + ex.Message });
             }
         }
-        PostRaw($"{{\"type\":\"done\",\"cancelled\":{(cancelled ? "true" : "false")},\"data\":{json}}}");
+        // All branch messages are queued before this summary. Avoid serializing and
+        // transferring the full tree and icons to WebView2 a second time.
+        if (!Current()) return;
+        Post(new
+        {
+            type = "done", cancelled,
+            summary = new
+            {
+                v = result.Version, result.Machine, result.User, result.Home, result.Os, result.At,
+                ms = result.DurationMs, result.Timings, size = result.Root.Size,
+                keys = result.Root.Children?.Select(n => n.CatKey).ToArray() ?? Array.Empty<string?>()
+            }
+        });
     }
 
     /* ---------- files ---------- */
@@ -356,23 +379,48 @@ public sealed class MainForm : Form
     /// <summary>winget writes a file that <c>winget import</c> reinstalls on the new PC.</summary>
     private static async Task<string?> WingetExportAsync(string path)
     {
+        // A failed run must never report an old export as new or damage the last usable copy.
+        var tmp = Path.Combine(Path.GetDirectoryName(path)!, $"wimap-{Guid.NewGuid():N}.json");
         try
         {
             // A full path, so a winget.exe dropped next to Wimap.exe (say in Downloads) is never the one that runs.
             var winget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe");
             if (!File.Exists(winget)) return "winget is not installed";
             var psi = new ProcessStartInfo(winget) { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
-            foreach (var a in new[] { "export", "-o", path, "--accept-source-agreements", "--disable-interactivity" }) psi.ArgumentList.Add(a);
+            foreach (var a in new[] { "export", "-o", tmp, "--accept-source-agreements", "--disable-interactivity" }) psi.ArgumentList.Add(a);
             using var p = Process.Start(psi)!;
             var drain = Task.WhenAll(p.StandardOutput.ReadToEndAsync(), p.StandardError.ReadToEndAsync());
             using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
             try { await p.WaitForExitAsync(cts.Token); }
             catch (OperationCanceledException) { try { p.Kill(true); } catch { } return "winget took longer than 3 minutes"; }
             await drain;
-            return File.Exists(path) ? null : "winget did not write the file";
+            return CommitWingetExport(p.ExitCode, tmp, path);
         }
         catch (System.ComponentModel.Win32Exception) { return "winget is not installed"; }
         catch (Exception e) { Log.Error("winget", e); return e.Message; }
+        finally
+        {
+            try { File.Delete(tmp); }
+            catch (Exception ex) { Log.Error("clean winget export", ex); }
+        }
+    }
+
+    internal static string? CommitWingetExport(int exitCode, string tmp, string destination)
+    {
+        if (exitCode != 0) return $"winget failed (0x{exitCode:X8})";
+        if (!File.Exists(tmp)) return "winget did not write the file";
+        try
+        {
+            using var file = File.OpenRead(tmp);
+            using var doc = JsonDocument.Parse(file);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("Sources", out var sources) ||
+                sources.ValueKind != JsonValueKind.Array || sources.GetArrayLength() == 0)
+                return "winget found no package sources to export";
+        }
+        catch (JsonException) { return "winget wrote an unreadable file"; }
+        File.Move(tmp, destination, overwrite: true);
+        return null;
     }
 
     /// <summary>
@@ -415,6 +463,12 @@ public sealed class MainForm : Form
 
     /* ---------- window placement ---------- */
 
+    internal static Size InitialSize(Rectangle area, int dpi) =>
+        new(Math.Min(area.Width, 1440 * dpi / 96), Math.Min(area.Height, 920 * dpi / 96));
+
+    private void SetWindowLimits(Rectangle area, int dpi) =>
+        MinimumSize = new Size(Math.Min(area.Width, 960 * dpi / 96), Math.Min(area.Height, 640 * dpi / 96));
+
     private sealed record Placement(int X, int Y, int W, int H, bool Max);
 
     private void RestorePlacement()
@@ -426,9 +480,13 @@ public sealed class MainForm : Form
             if (p == null || p.W < MinimumSize.Width || p.H < MinimumSize.Height) return;
             var rect = new Rectangle(p.X, p.Y, p.W, p.H);
             // Skip a position that is no longer on any screen (a monitor was unplugged).
-            if (!Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(rect))) return;
+            var area = Screen.FromRectangle(rect).WorkingArea;
+            if (!area.IntersectsWith(rect)) return;
+            SetWindowLimits(area, DeviceDpi);
             StartPosition = FormStartPosition.Manual;
-            Bounds = rect;
+            int w = Math.Min(area.Width, p.W), h = Math.Min(area.Height, p.H);
+            Bounds = new Rectangle(Math.Clamp(p.X, area.Left, area.Right - w),
+                Math.Clamp(p.Y, area.Top, area.Bottom - h), w, h);
             if (p.Max) WindowState = FormWindowState.Maximized;
         }
         catch (Exception e) { Log.Error("restore window", e); }
